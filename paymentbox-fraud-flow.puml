@@ -1,0 +1,134 @@
+@startuml PaymentBox Fraud Detection Flow
+
+skinparam sequenceArrowThickness 1
+skinparam sequenceParticipant underline
+skinparam backgroundColor #FFFFFF
+
+title PaymentBox - Fraud Detection Integration Flow\n(Transfer with Fraud Check)
+
+actor Client
+
+participant "API Gateway" as Gateway
+participant "Firewall Filter" as Firewall
+participant "MoneyTransferController" as TransferController
+participant "MoneyTransferService" as TransferService
+participant "FraudDetectionService" as FraudService
+participant "FraudEventRepository" as FraudRepo
+participant "WalletRepository" as WalletRepo
+database "Database" as DB
+
+Client -> Gateway : POST /api/transfers\nAuthorization: Bearer <jwt>\nBody: {fromUserId, toUserId, amount}
+Gateway -> Firewall : GlobalFilter.filter()
+Firewall -> Firewall : Check JWT claim: role
+Firewall --> Gateway : 200 OK (if allowed)
+
+Gateway -> TransferController : /api/transfers\nMoneyTransferRequestDto
+TransferController -> TransferService : transfer(request)
+
+group Fraud Detection Check
+  TransferService -> TransferService : Extract IP & User-Agent
+  TransferService -> FraudService : checkFraud(\n  userId, "TRANSFER",\n  amount, targetUserId,\n  ipAddress, userAgent\n)
+  
+  group Rule 1: Velocity Check
+    FraudService -> FraudRepo : countEventsByUserAndTypeSince(\n  userId, "TRANSFER", last 5min)
+    FraudRepo -> DB : SELECT COUNT(*) FROM fraud_events\nWHERE user_id = ? AND event_type = ?\nAND created_at >= ?
+    DB --> FraudRepo : count (e.g., 12)
+    FraudRepo --> FraudService : count
+    
+    alt count >= 10 (max-transactions)
+      FraudService -> FraudService : riskScore += 30\nAdd "VELOCITY_CHECK" rule
+    end
+  end
+  
+  group Rule 2: Amount Threshold
+    FraudService -> FraudService : Check amount > 100000
+    alt amount exceeds limit
+      FraudService -> FraudService : riskScore += 25\nAdd "AMOUNT_THRESHOLD" rule
+    end
+  end
+  
+  group Rule 3: Suspicious Pattern
+    FraudService -> FraudRepo : countTransfersToTargetSince(\n  targetUserId, last 5min)
+    FraudRepo -> DB : SELECT COUNT(*) FROM fraud_events\nWHERE details LIKE '%targetUserId%'\nAND event_type = 'TRANSFER'
+    DB --> FraudRepo : count (e.g., 6)
+    FraudRepo --> FraudService : count
+    
+    alt count >= 5 (max-same-target)
+      FraudService -> FraudService : riskScore += 20\nAdd "SUSPICIOUS_PATTERN" rule
+    end
+  end
+  
+  group Rule 4: High Risk History
+    FraudService -> FraudRepo : findHighRiskEventsByUserSince(\n  userId, last 5min)
+    FraudRepo -> DB : SELECT * FROM fraud_events\nWHERE user_id = ?\nAND risk_level IN ('HIGH', 'CRITICAL')
+    DB --> FraudRepo : List<FraudEvent>
+    FraudRepo --> FraudService : highRiskEvents
+    
+    alt highRiskEvents not empty
+      FraudService -> FraudService : riskScore += 15\nAdd "HIGH_RISK_HISTORY" rule
+    end
+  end
+  
+  group Rule 5: Large Amount Velocity
+    FraudService -> FraudRepo : sumAmountByUserAndTypeSince(\n  userId, "TRANSFER", last 5min)
+    FraudRepo -> DB : SELECT SUM(amount) FROM fraud_events\nWHERE user_id = ? AND event_type = ?
+    DB --> FraudRepo : totalAmount (e.g., 250000)
+    FraudRepo --> FraudService : totalAmount
+    
+    alt totalAmount > 200000 (2x max-transfer)
+      FraudService -> FraudService : riskScore += 25\nAdd "LARGE_AMOUNT_VELOCITY" rule
+    end
+  end
+  
+  group Risk Assessment
+    FraudService -> FraudService : Determine RiskLevel:\n- 0-39: LOW\n- 40-69: MEDIUM\n- 70-89: HIGH\n- 90-100: CRITICAL
+    
+    FraudService -> FraudService : blocked = (riskLevel == HIGH || CRITICAL)
+    
+    FraudService -> FraudRepo : save(FraudEvent)
+    FraudRepo -> DB : INSERT INTO fraud_events\n(user_id, event_type, amount,\nrisk_level, risk_score,\ntriggered_rules, blocked, ...)
+    DB --> FraudRepo
+    FraudRepo --> FraudService : FraudEvent (saved)
+    
+    alt blocked == true
+      FraudService --> TransferService : FraudCheckResponseDto\n{blocked: true, riskLevel: HIGH/CRITICAL}
+      TransferService -> TransferService : Create FAILED transfer record
+      TransferService --> TransferController : throw IllegalStateException\n"Transaction blocked by fraud detection"
+      TransferController --> Client : HTTP 500/400\n"Transaction blocked by fraud detection"
+      stop
+    else blocked == false
+      FraudService --> TransferService : FraudCheckResponseDto\n{blocked: false, riskLevel: LOW/MEDIUM}
+    end
+  end
+end
+
+group Transfer Execution (if not blocked)
+  TransferService -> WalletRepo : findByUserIdForUpdate(fromUserId)
+  WalletRepo -> DB : SELECT ... FOR UPDATE
+  DB --> WalletRepo : Wallet (fromWallet)
+  WalletRepo --> TransferService : fromWallet
+  
+  TransferService -> TransferService : Check balance >= amount
+  
+  TransferService -> WalletRepo : findByUserIdForUpdate(toUserId)
+  WalletRepo -> DB : SELECT ... FOR UPDATE
+  DB --> WalletRepo : Wallet (toWallet)
+  WalletRepo --> TransferService : toWallet
+  
+  TransferService -> WalletRepo : save(fromWallet - amount)
+  WalletRepo -> DB : UPDATE wallets SET balance = ...
+  DB --> WalletRepo
+  
+  TransferService -> WalletRepo : save(toWallet + amount)
+  WalletRepo -> DB : UPDATE wallets SET balance = ...
+  DB --> WalletRepo
+  
+  TransferService -> TransferService : Create COMPLETED transfer record
+  TransferService -> DB : INSERT INTO money_transfers ...
+  DB --> TransferService : MoneyTransfer (saved)
+  
+  TransferService --> TransferController : MoneyTransferResponseDto
+  TransferController --> Client : HTTP 200\nMoneyTransferResponseDto
+end
+
+@enduml

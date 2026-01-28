@@ -1,0 +1,125 @@
+@startuml PaymentBox System Overview
+
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam componentStyle rectangle
+skinparam linetype ortho
+skinparam roundcorner 15
+
+title PaymentBox - System Overview\nComplete Module Structure
+
+package "External Clients" #E8F4F8 {
+  [Mobile App]
+  [Web App]
+  [Merchant Backend]
+}
+
+package "API Gateway Module\n(apigateway project)" #FFE6E6 {
+  [API Gateway\nSpring Cloud Gateway\nPort: 8081] as Gateway
+  [Firewall Filter\nJWT Claim + Path Blocking] as Firewall
+}
+
+package "PaymentBox Core Module\n(paymentbox project)" #E6F7E6 {
+  
+  package "Wallet Module" #FFF9E6 {
+    [WalletController] as WCtrl
+    [WalletService] as WSvc
+    [WalletRepository] as WRepo
+    [Wallet Entity] as WEntity
+    [WalletDto] as WDto
+  }
+  
+  package "Transfer Module" #E6F0FF {
+    [MoneyTransferController] as TCtrl
+    [MoneyTransferService] as TSvc
+    [MoneyTransferRepository] as TRepo
+    [MoneyTransfer Entity] as TEntity
+    [Transfer DTOs] as TDto
+  }
+  
+  package "Fraud Detection Module" #FFE6E6 {
+    [FraudDetectionController] as FCtrl
+    [FraudDetectionService] as FSvc
+    [FraudEventRepository] as FRepo
+    [FraudEvent Entity] as FEntity
+    [Fraud DTOs] as FDtos
+  }
+}
+
+database "Database\n(H2 / PostgreSQL)" as DB {
+  [wallets table]
+  [money_transfers table]
+  [fraud_events table]
+}
+
+' External to Gateway
+[Mobile App] --> Gateway
+[Web App] --> Gateway
+[Merchant Backend] --> Gateway
+
+' Gateway internal
+Gateway --> Firewall
+
+' Gateway to Controllers
+Firewall --> WCtrl
+Firewall --> TCtrl
+Firewall --> FCtrl
+
+' Wallet Module flow
+WCtrl --> WSvc
+WSvc --> FSvc : fraud check
+WSvc --> WRepo
+WRepo --> WEntity
+WRepo --> [wallets table]
+WCtrl --> WDto
+WSvc --> WDto
+
+' Transfer Module flow
+TCtrl --> TSvc
+TSvc --> FSvc : fraud check
+TSvc --> TRepo
+TSvc --> WRepo : for from/to wallets
+TRepo --> TEntity
+TRepo --> [money_transfers table]
+WRepo --> [wallets table]
+TCtrl --> TDto
+TSvc --> TDto
+
+' Fraud Module flow
+FCtrl --> FSvc
+FSvc --> FRepo
+FRepo --> FEntity
+FRepo --> [fraud_events table]
+FCtrl --> FDtos
+FSvc --> FDtos
+
+note right of Gateway
+  **Gateway Responsibilities:**
+  - Route all /api/** requests
+  - JWT authentication
+  - Path blocking
+  - Request forwarding
+end note
+
+note right of FSvc
+  **Fraud Detection Rules:**
+  1. Velocity Check
+  2. Amount Threshold
+  3. Suspicious Pattern
+  4. High Risk History
+  5. Large Amount Velocity
+  
+  **Integration Points:**
+  - Called by WalletService
+  - Called by MoneyTransferService
+  - Standalone API endpoint
+end note
+
+note bottom of DB
+  **Database Tables:**
+  - wallets: User wallet balances
+  - money_transfers: Transfer history
+  - fraud_events: Fraud detection logs
+end note
+
+@enduml

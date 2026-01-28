@@ -1,0 +1,37 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: api-gateway
+
+  cloud:
+    gateway:
+      routes:
+        - id: payment-service
+          uri: http://localhost:8080
+          predicates:
+            - Path=/api/**
+      default-filters:
+        - AddResponseHeader=X-Gateway, PaymentBox-Gateway
+
+  main:
+    web-application-type: reactive
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+firewall:
+  enabled: true
+  # Tamamen kapatmak istediğin endpoint prefix'leri
+  blocked-paths:
+    - /api/internal
+  # JWT claim bazlı firewall:
+  # Örn: token payload'unda { "role": "PAYMENT_CLIENT" }
+  jwt-claim-name: role
+  allowed-claim-values:
+    - PAYMENT_CLIENT
+

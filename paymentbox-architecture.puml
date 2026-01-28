@@ -1,0 +1,128 @@
+@startuml PaymentBox Architecture Overview
+
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam componentStyle rectangle
+skinparam linetype ortho
+
+title PaymentBox - Genel Mimari Özet\n(Paycell/TAMI Benzeri Ödeme Platformu)
+
+package "Client Layer" #E8F4F8 {
+  component [Mobile App] as Mobile
+  component [Web App] as Web
+  component [Merchant Backend] as Merchant
+}
+
+package "Edge Layer - API Gateway" #FFE6E6 {
+  component "API Gateway\n(Spring Cloud Gateway)\nPort: 8081" as Gateway {
+    component "Route Config\n/api/** → payment-service:8080" as Route
+  }
+  
+  component "Firewall Filter\n(GlobalFilter, Order: -100)" as Firewall {
+    component "Path Blocking\n(blocked-paths)" as PathBlock
+    component "JWT Claim Check\n(role ∈ allowed-claim-values)" as JwtCheck
+  }
+}
+
+package "PaymentBox Service\nPort: 8080" #E6F7E6 {
+  
+  package "Controller Layer" #FFF9E6 {
+    component "WalletController\nGET /api/wallets/{userId}\nPOST /api/wallets/{userId}/topup\nPOST /api/wallets/{userId}/debit" as WalletCtrl
+    component "MoneyTransferController\nPOST /api/transfers\nGET /api/transfers/{userId}" as TransferCtrl
+  }
+  
+  package "Service Layer" #E6F0FF {
+    component "WalletService\n@Transactional\n- getWallet()\n- topUp()\n- debit()" as WalletSvc
+    component "MoneyTransferService\n@Transactional\n- transfer()\n- listTransfersForUser()" as TransferSvc
+  }
+  
+  package "Repository Layer" #F0E6FF {
+    component "WalletRepository\n- findByUserId()\n- findByUserIdForUpdate()\n@Lock(PESSIMISTIC_WRITE)" as WalletRepo
+    component "MoneyTransferRepository\n- findByFromUserIdOrToUserIdOrderByCreatedAtDesc()" as TransferRepo
+  }
+  
+  package "Domain / Entity" #FFE6F0 {
+    entity "Wallet\n- id: Long\n- userId: String\n- balance: BigDecimal" as WalletEntity
+    entity "MoneyTransfer\n- id: Long\n- fromUserId: String\n- toUserId: String\n- amount: BigDecimal\n- status: TransferStatus\n- description: String\n- createdAt: OffsetDateTime" as TransferEntity
+    enum "TransferStatus\nPENDING\nCOMPLETED\nFAILED" as StatusEnum
+  }
+  
+  package "DTO Layer" #FFF5E6 {
+    class "WalletDto\n- id, userId, balance" as WalletDto
+    class "MoneyTransferRequestDto\n- fromUserId, toUserId\n- amount, description" as TransferReqDto
+    class "MoneyTransferResponseDto\n- id, fromUserId, toUserId\n- amount, status\n- description, createdAt" as TransferResDto
+  }
+}
+
+database "Database\n(H2 / PostgreSQL)" as DB {
+  storage "wallets\n(id, user_id, balance)" as WalletTable
+  storage "money_transfers\n(id, from_user_id, to_user_id,\namount, status, description, created_at)" as TransferTable
+}
+
+' Client connections
+Mobile --> Gateway : HTTP/HTTPS
+Web --> Gateway : HTTP/HTTPS
+Merchant --> Gateway : HTTP/HTTPS
+
+' Gateway internal
+Gateway --> Route
+Gateway --> Firewall
+Firewall --> PathBlock
+Firewall --> JwtCheck
+
+' Gateway to Controllers
+JwtCheck --> WalletCtrl : if allowed
+JwtCheck --> TransferCtrl : if allowed
+
+' Controller to Service
+WalletCtrl --> WalletSvc
+TransferCtrl --> TransferSvc
+
+' Service to Repository
+WalletSvc --> WalletRepo
+TransferSvc --> TransferRepo
+TransferSvc --> WalletRepo : uses for\nfrom/to wallets
+
+' Repository to Domain & DB
+WalletRepo --> WalletEntity
+TransferRepo --> TransferEntity
+TransferEntity --> StatusEnum
+
+WalletRepo --> WalletTable
+TransferRepo --> TransferTable
+
+' DTOs
+WalletCtrl --> WalletDto
+TransferCtrl --> TransferReqDto
+TransferCtrl --> TransferResDto
+WalletSvc --> WalletDto
+TransferSvc --> TransferReqDto
+TransferSvc --> TransferResDto
+
+note right of Firewall
+  **Firewall Configuration:**
+  - enabled: true
+  - blocked-paths: [/api/internal]
+  - jwt-claim-name: role
+  - allowed-claim-values: [PAYMENT_CLIENT]
+end note
+
+note right of WalletSvc
+  **Business Rules:**
+  - Pessimistic lock prevents
+    race conditions
+  - Balance validation
+  - Auto-create wallet if missing
+end note
+
+note right of TransferSvc
+  **Transfer Logic:**
+  1. Validate fromUserId ≠ toUserId
+  2. Lock source wallet
+  3. Check balance
+  4. Lock/create dest wallet
+  5. Update balances atomically
+  6. Create transfer record
+end note
+
+@enduml

@@ -1,0 +1,36 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:paymentboxdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+fraud:
+  velocity:
+    window-minutes: 5
+    max-transactions: 10
+  amount:
+    max-transfer: 100000
+    max-topup: 50000
+  pattern:
+    max-same-target: 5
+  risk-score:
+    threshold-high: 70
+    threshold-critical: 90
+
